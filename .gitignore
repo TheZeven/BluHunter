@@ -1,0 +1,13 @@
+# Per-character exports and addon settings (personal)
+/data/
+
+# Downloaded map cache and app preferences
+app/cache/
+
+# Build output (the exe is attached to GitHub Releases instead)
+app/BluHunter.exe
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc

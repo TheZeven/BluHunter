@@ -1,0 +1,674 @@
+"""
+BluHunter companion app.
+
+Reads:
+  app/data/spells.json        (built by build_data.py from BG-Wiki + Windower resources)
+  ../data/<Character>.json    (written live by the BluHunter Windower addon)
+
+Run with:  pythonw bluhunter.pyw     (or  //bh open  in game)
+Requires:  Python 3.9+, Pillow  (pip install pillow)
+"""
+import hashlib
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import urllib.request
+import webbrowser
+from tkinter import messagebox, ttk
+
+try:
+    from PIL import Image, ImageTk
+except ImportError:  # pragma: no cover
+    Image = ImageTk = None
+
+if getattr(sys, "frozen", False):          # packaged as BluHunter.exe (lives in app/)
+    HERE = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import build_data  # noqa: E402
+SPELL_DB = os.path.join(HERE, "data", "spells.json")
+ADDON_DATA = os.path.normpath(os.path.join(HERE, "..", "data"))
+MAP_CACHE = os.path.join(HERE, "cache", "maps")
+PREFS = os.path.join(HERE, "cache", "prefs.json")
+UA = "BluHunter/1.0 (Windower companion app)"
+
+# ---------------------------------------------------------------- palette
+BG, PANEL, FG, MUTED = "#14161c", "#1d2029", "#e6e8ef", "#8a90a2"
+ACCENT, GOOD, WARN, BAD, LEARNED = "#4aa3ff", "#4cd07d", "#f0b84a", "#ef5f5f", "#6f8f7a"
+
+
+def load_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+
+
+def ago(ts):
+    if not ts:
+        return "never"
+    s = int(time.time() - ts)
+    if s < 60:
+        return f"{s}s ago"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    if s < 86400:
+        return f"{s // 3600}h ago"
+    return f"{s // 86400}d ago"
+
+
+def level_key(src):
+    """'5-8' -> (5, 8), '135' -> (135, 135), '' -> UNKNOWN_LEVEL (sorts last)."""
+    nums = [int(n) for n in re.findall(r"\d+", src.get("level") or "")]
+    if not nums:
+        return UNKNOWN_LEVEL
+    return (min(nums), max(nums))
+
+
+UNKNOWN_LEVEL = (10**6, 10**6)
+
+
+def norm_zone(z):
+    return re.sub(r"[^a-z0-9]", "", (z or "").lower())
+
+
+class BluHunter(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("BluHunter")
+        self.geometry("1280x820")
+        self.minsize(980, 640)
+        self.configure(bg=BG)
+        ico = os.path.join(getattr(sys, "_MEIPASS", HERE), "bluhunter.ico")
+        if os.path.exists(ico):
+            try:
+                self.iconbitmap(default=ico)
+            except tk.TclError:
+                pass
+
+        self.prefs = load_json(PREFS, {}) or {}
+        self.db = None
+        self.spells = []
+        self.by_id = {}
+        self.chars = {}          # name -> (mtime, data)
+        self.char = None         # current character data
+        self.sel_spell = None
+        self.sel_source = None
+        self.map_img = None
+        self.map_src_img = None
+        self.map_jobs = queue.Queue()
+        self.map_loading = None
+
+        self._style()
+        self._build()
+        self.load_db()
+        self.poll_addon()
+        self.after(100, self._drain_map_queue)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ------------------------------------------------------------ setup
+    def _style(self):
+        s = ttk.Style(self)
+        s.theme_use("clam")
+        s.configure(".", background=BG, foreground=FG, fieldbackground=PANEL, bordercolor="#2a2e3a",
+                    lightcolor=PANEL, darkcolor=PANEL, font=("Segoe UI", 10))
+        s.configure("TFrame", background=BG)
+        s.configure("Panel.TFrame", background=PANEL)
+        s.configure("TLabel", background=BG, foreground=FG)
+        s.configure("Panel.TLabel", background=PANEL)
+        s.configure("Muted.TLabel", foreground=MUTED)
+        s.configure("PanelMuted.TLabel", background=PANEL, foreground=MUTED)
+        s.configure("Title.TLabel", background=PANEL, font=("Segoe UI Semibold", 18))
+        s.configure("Verdict.TLabel", background=PANEL, font=("Segoe UI Semibold", 12))
+        s.configure("Head.TLabel", font=("Segoe UI Semibold", 11))
+        s.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG, rowheight=24,
+                    borderwidth=0)
+        s.map("Treeview", background=[("selected", "#2d4b73")], foreground=[("selected", "#ffffff")])
+        s.configure("Treeview.Heading", background="#232733", foreground=MUTED, relief="flat",
+                    font=("Segoe UI Semibold", 9))
+        s.map("Treeview.Heading", background=[("active", "#2a2f3d")])
+        s.configure("TButton", background="#262b38", foreground=FG, borderwidth=0, padding=(10, 4))
+        s.map("TButton", background=[("active", "#323949")])
+        s.configure("Accent.TButton", background="#1f5fa8")
+        s.map("Accent.TButton", background=[("active", "#2a73c6")])
+        s.configure("TEntry", fieldbackground=PANEL, foreground=FG, insertcolor=FG)
+        s.configure("TCombobox", fieldbackground=PANEL, background="#262b38", foreground=FG, arrowcolor=FG)
+        s.map("TCombobox", fieldbackground=[("readonly", PANEL)], foreground=[("readonly", FG)])
+        s.configure("TSpinbox", fieldbackground=PANEL, foreground=FG, arrowcolor=FG, background="#262b38")
+        self.option_add("*TCombobox*Listbox.background", PANEL)
+        self.option_add("*TCombobox*Listbox.foreground", FG)
+
+    def _build(self):
+        # ---------- header
+        head = ttk.Frame(self, padding=(14, 10))
+        head.pack(fill="x")
+        ttk.Label(head, text="BluHunter", font=("Segoe UI Semibold", 16), foreground=ACCENT).pack(side="left")
+
+        self.char_var = tk.StringVar()
+        self.char_box = ttk.Combobox(head, textvariable=self.char_var, state="readonly", width=16)
+        self.char_box.pack(side="left", padx=(18, 6))
+        self.char_box.bind("<<ComboboxSelected>>", lambda e: self.select_char(self.char_var.get()))
+
+        self.stat_var = tk.StringVar(value="Waiting for addon data...")
+        ttk.Label(head, textvariable=self.stat_var).pack(side="left", padx=8)
+
+        ttk.Button(head, text="Update wiki data", command=self.rebuild_db).pack(side="right")
+        self.extra_var = tk.IntVar(value=int(self.prefs.get("extra_skill", 0)))
+        sp = ttk.Spinbox(head, from_=-100, to=200, width=5, textvariable=self.extra_var,
+                         command=self.refresh_all)
+        sp.pack(side="right", padx=(4, 14))
+        sp.bind("<KeyRelease>", lambda e: self.refresh_all())
+        ttk.Label(head, text="Extra skill (gear swap):", style="Muted.TLabel").pack(side="right")
+
+        self.zone_var = tk.StringVar()
+        zl = ttk.Label(self, textvariable=self.zone_var, style="Muted.TLabel", padding=(14, 0, 14, 6))
+        zl.pack(fill="x")
+
+        # ---------- body
+        body = ttk.PanedWindow(self, orient="horizontal")
+        body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        # left: list
+        left = ttk.Frame(body, style="Panel.TFrame", padding=8)
+        body.add(left, weight=2)
+        bar = ttk.Frame(left, style="Panel.TFrame")
+        bar.pack(fill="x", pady=(0, 6))
+        self.search_var = tk.StringVar()
+        self.search_var.trace_add("write", lambda *a: self.fill_list())
+        e = ttk.Entry(bar, textvariable=self.search_var)
+        e.pack(side="left", fill="x", expand=True)
+        e.insert(0, "")
+        self.filter_var = tk.StringVar(value=self.prefs.get("filter", "Missing"))
+        fb = ttk.Combobox(bar, textvariable=self.filter_var, state="readonly", width=20,
+                          values=["All", "Missing", "Learnable now", "Missing - this zone", "Learned"])
+        fb.pack(side="left", padx=(6, 0))
+        fb.bind("<<ComboboxSelected>>", lambda e: self.fill_list())
+        ttk.Label(left, text="Search spell, monster, family or zone", style="PanelMuted.TLabel",
+                  font=("Segoe UI", 8)).pack(anchor="w")
+
+        cols = ("lv", "req", "status")
+        self.tree = ttk.Treeview(left, columns=cols, show="tree headings", selectmode="browse")
+        self.tree.heading("#0", text="Spell", command=lambda: self.sort_by("name"))
+        self.tree.heading("lv", text="Lv", command=lambda: self.sort_by("level"))
+        self.tree.heading("req", text="Skill", command=lambda: self.sort_by("req_skill"))
+        self.tree.heading("status", text="Status", command=lambda: self.sort_by("status"))
+        self.tree.column("#0", width=190, stretch=True)
+        self.tree.column("lv", width=40, anchor="center", stretch=False)
+        self.tree.column("req", width=54, anchor="center", stretch=False)
+        self.tree.column("status", width=110, anchor="w", stretch=False)
+        self.tree.tag_configure("learned", foreground=LEARNED)
+        self.tree.tag_configure("can", foreground=GOOD)
+        self.tree.tag_configure("cannot", foreground=BAD)
+        self.tree.tag_configure("unknown", foreground=WARN)
+        ysb = ttk.Scrollbar(left, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ysb.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        ysb.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", self.on_select_spell)
+        self.sort_key, self.sort_rev = "level", False
+        self.count_var = tk.StringVar()
+
+        # right: detail
+        right = ttk.Frame(body, style="Panel.TFrame", padding=14)
+        body.add(right, weight=5)
+        top = ttk.Frame(right, style="Panel.TFrame")
+        top.pack(fill="x")
+        self.title_var = tk.StringVar(value="Select a spell")
+        ttk.Label(top, textvariable=self.title_var, style="Title.TLabel").pack(side="left")
+        self.wiki_btn = ttk.Button(top, text="Open on BG-Wiki", command=self.open_wiki)
+        self.wiki_btn.pack(side="right")
+        self.meta_var = tk.StringVar()
+        ttk.Label(right, textvariable=self.meta_var, style="PanelMuted.TLabel").pack(anchor="w")
+        self.desc_var = tk.StringVar()
+        ttk.Label(right, textvariable=self.desc_var, style="Panel.TLabel", wraplength=760,
+                  justify="left").pack(anchor="w", pady=(4, 6))
+        self.verdict = ttk.Label(right, text="", style="Verdict.TLabel", wraplength=760, justify="left")
+        self.verdict.pack(anchor="w", pady=(0, 10))
+
+        hunt_bar = ttk.Frame(right, style="Panel.TFrame")
+        hunt_bar.pack(fill="x")
+        ttk.Label(hunt_bar, text="WHERE TO HUNT  (sorted by monster level)", style="PanelMuted.TLabel",
+                  font=("Segoe UI Semibold", 9)).pack(side="left")
+        ttk.Button(hunt_bar, text="▲ Higher level", style="Accent.TButton",
+                   command=lambda: self.step_level(+1)).pack(side="right")
+        ttk.Button(hunt_bar, text="▼ Lower level",
+                   command=lambda: self.step_level(-1)).pack(side="right", padx=(0, 6))
+        self.step_note = tk.StringVar()
+        ttk.Label(hunt_bar, textvariable=self.step_note, style="PanelMuted.TLabel").pack(side="right", padx=10)
+        scols = ("lv", "zone", "where")
+        src_frame = ttk.Frame(right, style="Panel.TFrame")
+        src_frame.pack(fill="x", pady=(2, 8))
+        self.src = ttk.Treeview(src_frame, columns=scols, show="tree headings", height=6, selectmode="browse")
+        self.src.heading("#0", text="Monster")
+        self.src.heading("lv", text="Lv")
+        self.src.heading("zone", text="Zone")
+        self.src.heading("where", text="Spawn / notes")
+        self.src.column("#0", width=170)
+        self.src.column("lv", width=60, anchor="center", stretch=False)
+        self.src.column("zone", width=190)
+        self.src.column("where", width=330)
+        self.src.tag_configure("here", foreground=GOOD)
+        ssb = ttk.Scrollbar(src_frame, orient="vertical", command=self.src.yview)
+        self.src.configure(yscrollcommand=ssb.set)
+        self.src.pack(side="left", fill="x", expand=True)
+        ssb.pack(side="right", fill="y")
+        self.src.bind("<<TreeviewSelect>>", self.on_select_source)
+
+        self.map_caption = tk.StringVar()
+        cap = ttk.Frame(right, style="Panel.TFrame")
+        cap.pack(fill="x")
+        ttk.Label(cap, textvariable=self.map_caption, style="PanelMuted.TLabel").pack(side="left")
+        ttk.Button(cap, text="Full size", command=self.open_map_full).pack(side="right")
+        self.canvas = tk.Canvas(right, bg="#0f1116", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True, pady=(4, 0))
+        self.canvas.bind("<Configure>", lambda e: self.render_map())
+        self.canvas.bind("<Double-Button-1>", lambda e: self.open_map_full())
+
+    # ------------------------------------------------------------ data
+    def load_db(self):
+        self.db = load_json(SPELL_DB)
+        if not self.db:
+            if messagebox.askyesno("BluHunter", "Spell database not found.\n\nDownload it from BG-Wiki now?"
+                                                " (takes about a minute)"):
+                self.rebuild_db()
+            return
+        self.spells = self.db["spells"]
+        self.by_id = {s["id"]: s for s in self.spells}
+        self.refresh_all()
+
+    def rebuild_db(self):
+        win = tk.Toplevel(self)
+        win.title("Updating wiki data")
+        win.configure(bg=BG)
+        win.geometry("520x300")
+        txt = tk.Text(win, bg=PANEL, fg=FG, relief="flat", font=("Consolas", 9))
+        txt.pack(fill="both", expand=True, padx=8, pady=8)
+        q = queue.Queue()
+
+        def run():
+            build_data.LOG = lambda m: q.put(str(m) + "\n")
+            try:
+                build_data.build()
+                q.put(("done", 0))
+            except Exception as e:  # noqa: BLE001
+                q.put(f"Build failed: {e}\n")
+                q.put(("done", 1))
+
+        def pump():
+            try:
+                while True:
+                    item = q.get_nowait()
+                    if isinstance(item, tuple):
+                        txt.insert("end", "\nDone.\n" if item[1] == 0 else "\nFAILED - see above.\n")
+                        if item[1] == 0:
+                            self.load_db()
+                            win.after(1200, win.destroy)
+                        return
+                    txt.insert("end", item)
+                    txt.see("end")
+            except queue.Empty:
+                pass
+            win.after(150, pump)
+
+        threading.Thread(target=run, daemon=True).start()
+        pump()
+
+    def poll_addon(self):
+        changed = False
+        try:
+            for fn in os.listdir(ADDON_DATA):
+                if not fn.lower().endswith(".json"):
+                    continue
+                path = os.path.join(ADDON_DATA, fn)
+                mt = os.path.getmtime(path)
+                name = fn[:-5]
+                if name not in self.chars or self.chars[name][0] != mt:
+                    data = load_json(path)
+                    if data:  # partial write -> retry next tick
+                        self.chars[name] = (mt, data)
+                        changed = True
+        except FileNotFoundError:
+            pass
+        if changed:
+            names = sorted(self.chars, key=lambda n: -self.chars[n][0])
+            self.char_box["values"] = names
+            want = self.char_var.get() or self.prefs.get("char") or names[0]
+            if want not in self.chars:
+                want = names[0]
+            self.select_char(want, refresh=True)
+        else:
+            self.update_header()
+        self.after(1500, self.poll_addon)
+
+    def select_char(self, name, refresh=True):
+        self.char_var.set(name)
+        self.char = self.chars.get(name, (0, None))[1]
+        self.prefs["char"] = name
+        if refresh:
+            self.refresh_all()
+
+    # ------------------------------------------------------------ logic
+    def extra(self):
+        try:
+            return int(self.extra_var.get())
+        except (tk.TclError, ValueError):
+            return 0
+
+    def effective_skill(self):
+        if not self.char or self.char.get("skill") is None:
+            return None
+        return int(self.char["skill"]) + int(self.char.get("gear_bonus") or 0) + self.extra()
+
+    def learned_ids(self):
+        return set(self.char.get("learned", [])) if self.char else set()
+
+    def status(self, spell):
+        """-> (tag, short text)"""
+        if spell["id"] in self.learned_ids():
+            return "learned", "Learned"
+        eff, req = self.effective_skill(), spell.get("req_skill")
+        if eff is None or req is None:
+            return "unknown", "Not learned"
+        if eff >= req:
+            return "can", "Can learn"
+        return "cannot", f"Need +{req - eff}"
+
+    def in_zone(self, spell):
+        z = norm_zone(self.char.get("zone")) if self.char else ""
+        return bool(z) and any(norm_zone(s["zone"]) == z for s in spell["sources"])
+
+    def update_header(self):
+        c = self.char
+        if not c:
+            self.stat_var.set("No addon data yet: in game, run  //lua load bluhunter")
+            self.zone_var.set("")
+            return
+        eff = self.effective_skill()
+        gear = int(c.get("gear_bonus") or 0)
+        sk = "?" if c.get("skill") is None else c["skill"]
+        parts = [f"{c.get('main_job', '?')}{c.get('main_job_level', '')}/{c.get('sub_job') or '-'}",
+                 f"Learned {c.get('learned_count', 0)}/{c.get('total_spells', len(self.spells))}",
+                 f"Blue magic skill {sk} + {gear} gear" + (f" + {self.extra()} extra" if self.extra() else "")
+                 + (f" = {eff}" if eff is not None else ""),
+                 f"updated {ago(c.get('updated'))}"]
+        self.stat_var.set("   •   ".join(parts))
+        note = "" if c.get("is_blu") else "   (not BLU right now - using last skill seen while BLU; " \
+                                          "you must be BLU main to learn spells)"
+        here = ""
+        if c.get("zone") and self.spells:
+            n = sum(1 for s in self.spells if self.in_zone(s) and s["id"] not in self.learned_ids())
+            here = f"   •   {n} missing spell(s) learnable from mobs here"
+        self.zone_var.set(f"Current zone: {c.get('zone') or '?'}{here}{note}")
+
+    def refresh_all(self):
+        self.prefs["extra_skill"] = self.extra()
+        self.update_header()
+        self.fill_list()
+        if self.sel_spell:
+            self.show_spell(self.sel_spell, keep_source=True)
+
+    def sort_by(self, key):
+        self.sort_rev = (not self.sort_rev) if self.sort_key == key else False
+        self.sort_key = key
+        self.fill_list()
+
+    def fill_list(self):
+        if not self.spells:
+            return
+        q = self.search_var.get().strip().lower()
+        flt = self.filter_var.get()
+        self.prefs["filter"] = flt
+        rows = []
+        for s in self.spells:
+            tag, txt = self.status(s)
+            if flt == "Missing" and tag == "learned":
+                continue
+            if flt == "Learnable now" and tag != "can":
+                continue
+            if flt == "Learned" and tag != "learned":
+                continue
+            if flt == "Missing - this zone" and (tag == "learned" or not self.in_zone(s)):
+                continue
+            if q:
+                hay = " ".join([s["name"], s.get("family", ""), s.get("mtype", "")] +
+                               [x["monster"] + " " + x["zone"] for x in s["sources"]]).lower()
+                if q not in hay:
+                    continue
+            rows.append((s, tag, txt))
+        order = {"can": 0, "unknown": 1, "cannot": 2, "learned": 3}
+        keyf = {
+            "name": lambda r: r[0]["name"].lower(),
+            "level": lambda r: (r[0]["level"] or 0, r[0]["name"]),
+            "req_skill": lambda r: (r[0].get("req_skill") or 0, r[0]["name"]),
+            "status": lambda r: (order[r[1]], r[0]["level"] or 0),
+        }[self.sort_key]
+        rows.sort(key=keyf, reverse=self.sort_rev)
+
+        sel = self.sel_spell["id"] if self.sel_spell else None
+        self.tree.delete(*self.tree.get_children())
+        for s, tag, txt in rows:
+            icon = {"learned": "✓ ", "can": "● ", "cannot": "✗ ", "unknown": "○ "}[tag]
+            self.tree.insert("", "end", iid=str(s["id"]), text=s["name"],
+                             values=(s["level"], "" if s.get("req_skill") is None else s["req_skill"], icon + txt), tags=(tag,))
+        if sel and self.tree.exists(str(sel)):
+            self.tree.selection_set(str(sel))
+            self.tree.see(str(sel))
+        self.title(f"BluHunter — {len(rows)} spells shown")
+
+    # ------------------------------------------------------------ detail
+    def on_select_spell(self, _e=None):
+        sel = self.tree.selection()
+        if sel:
+            spell = self.by_id.get(int(sel[0]))
+            if spell is not self.sel_spell:
+                self.show_spell(spell)
+
+    def show_spell(self, s, keep_source=False):
+        self.sel_spell = s
+        self.title_var.set(s["name"])
+        meta = [f"Level {s['level']}",
+                f"{s['points']} set points" if s.get("points") is not None
+                else "Unbridled Learning spell (not settable)",
+                f"{s.get('mp')} MP"]
+        if s.get("family"):
+            meta.append(f"Learned from: {s['family']}" + (f" ({s['mtype']})" if s.get("mtype") else ""))
+        if s.get("trait"):
+            meta.append(f"Trait: {s['trait']}")
+        self.meta_var.set("   •   ".join(meta))
+        self.desc_var.set(s.get("desc", ""))
+
+        tag, _ = self.status(s)
+        req, eff = s.get("req_skill"), self.effective_skill()
+        if tag == "learned":
+            msg, col = "✓ You already know this spell.", LEARNED
+        elif eff is None:
+            msg, col = (f"Requires blue magic skill {req}. Log in on BLU with the addon loaded "
+                        f"so BluHunter can read your skill."), WARN
+        elif tag == "can":
+            msg, col = (f"● You can learn this now. Requires skill {req}; you have {eff}"
+                        f" ({eff - req} to spare)."), GOOD
+        else:
+            msg, col = (f"✗ Not yet. Requires skill {req}; you have {eff}, which is {req - eff} short. "
+                        f"Blue magic skill+ gear and merits count, so swap them on before the kill."), BAD
+        if tag != "learned" and self.char and not self.char.get("is_blu"):
+            msg += "  You must be BLU main to learn it."
+        self.verdict.configure(text=msg, foreground=col)
+
+        prev = self.sel_source
+        self.src.delete(*self.src.get_children())
+        here = norm_zone(self.char.get("zone")) if self.char else ""
+        first_here = None
+        self.step_note.set("")
+        self.src_order = sorted(range(len(s["sources"])), key=lambda j: level_key(s["sources"][j]))
+        for i in self.src_order:
+            x = s["sources"][i]
+            is_here = here and norm_zone(x["zone"]) == here
+            self.src.insert("", "end", iid=str(i), text=x["monster"],
+                            values=(x["level"], x["zone"] + ("  ← you are here" if is_here else ""),
+                                    x["spawn"]), tags=("here",) if is_here else ())
+            if is_here and first_here is None:
+                first_here = i
+        if not s["sources"] and s.get("notes"):
+            self.src.insert("", "end", iid="note", text="(special)", values=("", "", s["notes"]))
+
+        if s["sources"]:
+            idx = first_here if first_here is not None else self.src_order[0]
+            if keep_source and prev in s["sources"]:
+                idx = s["sources"].index(prev)
+            self.src.selection_set(str(idx))
+            self.src.see(str(idx))
+            self.show_source(s["sources"][idx])
+        else:
+            self.show_source(None)
+
+    def on_select_source(self, _e=None):
+        sel = self.src.selection()
+        if sel and self.sel_spell and sel[0].isdigit():
+            self.show_source(self.sel_spell["sources"][int(sel[0])])
+
+    def step_level(self, direction):
+        """Jump to the next monster that teaches this spell at a higher (+1) or lower (-1) level."""
+        s = self.sel_spell
+        if not s or not s["sources"]:
+            return
+        sel = self.src.selection()
+        cur = int(sel[0]) if sel and sel[0].isdigit() else self.src_order[0]
+        cur_key = level_key(s["sources"][cur])  # unknown level sorts as the top of the list
+        cands = [j for j in self.src_order if level_key(s["sources"][j]) != UNKNOWN_LEVEL]
+        if direction > 0:
+            nxt = next((j for j in cands if level_key(s["sources"][j]) > cur_key), None)
+        else:
+            nxt = next((j for j in reversed(cands) if level_key(s["sources"][j]) < cur_key), None)
+        if nxt is None:
+            self.step_note.set("Already the highest level listed" if direction > 0
+                               else "Already the lowest level listed")
+            return
+        self.step_note.set("")
+        self.src.selection_set(str(nxt))
+        self.src.see(str(nxt))
+
+    def show_source(self, src):
+        if src is self.sel_source and self.map_src_img is not None:
+            return
+        self.sel_source = src
+        self.map_src_img = None
+        if not src:
+            self.map_caption.set("")
+            self.render_map("No monster source for this spell.")
+            return
+        where = f" — {src['spawn']}" if src["spawn"] else ""
+        self.map_caption.set(f"{src['monster']} (Lv {src['level'] or '?'}) in {src['zone']}{where}")
+        if not src.get("map_url"):
+            self.render_map("BG-Wiki has no map for this location.")
+            return
+        path = self.map_path(src["map_url"])
+        if os.path.exists(path):
+            self._open_map(path)
+        else:
+            self.render_map("Downloading map…")
+            self.map_loading = src["map_url"]
+            threading.Thread(target=self._download_map, args=(src["map_url"], path), daemon=True).start()
+
+    # ------------------------------------------------------------ maps
+    @staticmethod
+    def map_path(url):
+        ext = os.path.splitext(url.split("?")[0])[1] or ".jpg"
+        return os.path.join(MAP_CACHE, hashlib.md5(url.encode()).hexdigest()[:16] + ext.lower())
+
+    def _download_map(self, url, path):
+        try:
+            os.makedirs(MAP_CACHE, exist_ok=True)
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = r.read()
+            tmp = path + ".part"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+            self.map_jobs.put((url, path, None))
+        except Exception as e:  # noqa: BLE001
+            self.map_jobs.put((url, path, str(e)))
+
+    def _drain_map_queue(self):
+        try:
+            while True:
+                url, path, err = self.map_jobs.get_nowait()
+                if self.sel_source and self.sel_source.get("map_url") == url:
+                    if err:
+                        self.render_map(f"Couldn't download map: {err}")
+                    else:
+                        self._open_map(path)
+        except queue.Empty:
+            pass
+        self.after(150, self._drain_map_queue)
+
+    def _open_map(self, path):
+        if Image is None:
+            self.render_map("Install Pillow to show maps:  pip install pillow")
+            return
+        try:
+            self.map_src_img = Image.open(path).convert("RGB")
+        except Exception as e:  # noqa: BLE001
+            self.map_src_img = None
+            self.render_map(f"Couldn't open map image: {e}")
+            return
+        self.render_map()
+
+    def render_map(self, message=None):
+        c = self.canvas
+        c.delete("all")
+        w, h = max(c.winfo_width(), 50), max(c.winfo_height(), 50)
+        if message or self.map_src_img is None:
+            c.create_text(w // 2, h // 2, text=message or "", fill=MUTED, font=("Segoe UI", 11))
+            return
+        img = self.map_src_img
+        scale = min(w / img.width, h / img.height)
+        size = (max(1, int(img.width * scale)), max(1, int(img.height * scale)))
+        self.map_img = ImageTk.PhotoImage(img.resize(size, Image.LANCZOS))
+        c.create_image(w // 2, h // 2, image=self.map_img)
+        c.create_text(w - 8, h - 6, text="double-click for full size", anchor="se", fill=MUTED,
+                      font=("Segoe UI", 8))
+
+    def open_map_full(self):
+        src = self.sel_source
+        if not src or not src.get("map_url"):
+            return
+        path = self.map_path(src["map_url"])
+        if os.path.exists(path) and hasattr(os, "startfile"):
+            os.startfile(path)  # noqa: S606 - opens in the default image viewer
+        else:
+            webbrowser.open(src["map_url"])
+
+    def open_wiki(self):
+        if self.sel_spell:
+            webbrowser.open(self.sel_spell["wiki"])
+
+    def on_close(self):
+        try:
+            save_json(PREFS, self.prefs)
+        finally:
+            self.destroy()
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:  # noqa: BLE001
+            pass
+    BluHunter().mainloop()
