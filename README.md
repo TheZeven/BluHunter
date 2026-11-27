@@ -11,8 +11,15 @@ A Windower addon and a desktop companion app for hunting Blue Magic.
   * whether you can learn it now with your actual skill, and how short you are if not.
 
 ## Install
-1. Download this repo (green **Code** button → **Download ZIP**) and extract it to `Windower/addons/BluHunter/`, so that `BluHunter.lua` sits directly inside that folder.
-2. Download `BluHunter.exe` from the [Releases](../../releases) page and put it in `Windower/addons/BluHunter/app/`.
+1. Download **`BluHunter-vX.Y.Z.zip`** from the [Releases](../../releases/latest) page. Use that zip, not the green "Code → Download ZIP" button.
+2. Extract it into your `Windower/addons/` folder. You should end up with:
+   ```
+   Windower/addons/BluHunter/BluHunter.lua
+   Windower/addons/BluHunter/app/BluHunter.exe
+   ```
+3. In game: `//lua load bluhunter`, then `//bh open`.
+
+If the exe ends up in the wrong place, it tells you where it belongs. If Windower is under `Program Files`, the app keeps its map cache in `%LOCALAPPDATA%\BluHunter`.
 
 ## Setup
 1. In game: `//lua load bluhunter` (add it to autoload in Windower's `settings.xml` if you like).

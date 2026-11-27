@@ -20,24 +20,80 @@ import time
 import tkinter as tk
 import urllib.request
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 try:
     from PIL import Image, ImageTk
 except ImportError:  # pragma: no cover
     Image = ImageTk = None
 
-if getattr(sys, "frozen", False):          # packaged as BluHunter.exe (lives in app/)
+FROZEN = getattr(sys, "frozen", False)
+if FROZEN:                                 # packaged as BluHunter.exe
     HERE = os.path.dirname(os.path.abspath(sys.executable))
 else:
     HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import build_data  # noqa: E402
-SPELL_DB = os.path.join(HERE, "data", "spells.json")
-ADDON_DATA = os.path.normpath(os.path.join(HERE, "..", "data"))
-MAP_CACHE = os.path.join(HERE, "cache", "maps")
-PREFS = os.path.join(HERE, "cache", "prefs.json")
+
+BUNDLED_DB = os.path.join(getattr(sys, "_MEIPASS", HERE), "spells.json")   # copy shipped inside the exe
+
+
+def _parents(path, depth):
+    out = [path]
+    for _ in range(depth):
+        parent = os.path.dirname(out[-1])
+        if parent == out[-1]:
+            break
+        out.append(parent)
+    return out
+
+
+def find_addon_root(start):
+    """The folder holding BluHunter.lua, wherever the exe was dropped (app/, the addon folder, addons/...)."""
+    for d in _parents(start, 3):
+        if os.path.isfile(os.path.join(d, "BluHunter.lua")):
+            return d
+        if os.path.isfile(os.path.join(d, "BluHunter", "BluHunter.lua")):
+            return os.path.join(d, "BluHunter")
+    return os.path.dirname(start) if os.path.basename(start).lower() == "app" else start
+
+
+def find_windower_root(addon_root, saved=None):
+    for d in ([saved] if saved else []) + _parents(addon_root, 6):
+        if d and os.path.isfile(os.path.join(d, "res", "spells.lua")):
+            return d
+    return None
+
+
+def writable(folder):
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, ".bluhunter_write_test")
+        with open(probe, "w") as f:
+            f.write("ok")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+ADDON_ROOT = find_addon_root(HERE)
+APP_DIR = os.path.join(ADDON_ROOT, "app")
+ADDON_DATA = os.path.join(ADDON_ROOT, "data")
+# Windower often lives under Program Files, where a non-admin app can't write: fall back to LocalAppData.
+USER_DIR = APP_DIR if writable(os.path.join(APP_DIR, "cache")) else \
+    os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "BluHunter")
+MAP_CACHE = os.path.join(USER_DIR, "cache", "maps")
+PREFS = os.path.join(USER_DIR, "cache", "prefs.json")
 UA = "BluHunter/1.0 (Windower companion app)"
+
+
+def spell_db_candidates():
+    """Newest-first places a spells.json may live: user rebuild, addon folder, copy inside the exe."""
+    paths = [os.path.join(USER_DIR, "data", "spells.json"), os.path.join(APP_DIR, "data", "spells.json")]
+    found = [p for p in dict.fromkeys(paths) if os.path.isfile(p)]
+    found.sort(key=os.path.getmtime, reverse=True)
+    return found + ([BUNDLED_DB] if os.path.isfile(BUNDLED_DB) else [])
 
 # ---------------------------------------------------------------- palette
 BG, PANEL, FG, MUTED = "#14161c", "#1d2029", "#e6e8ef", "#8a90a2"
@@ -280,7 +336,11 @@ class BluHunter(tk.Tk):
 
     # ------------------------------------------------------------ data
     def load_db(self):
-        self.db = load_json(SPELL_DB)
+        self.db = None
+        for path in spell_db_candidates():
+            self.db = load_json(path)
+            if self.db:
+                break
         if not self.db:
             if messagebox.askyesno("BluHunter", "Spell database not found.\n\nDownload it from BG-Wiki now?"
                                                 " (takes about a minute)"):
@@ -291,6 +351,17 @@ class BluHunter(tk.Tk):
         self.refresh_all()
 
     def rebuild_db(self):
+        windower = find_windower_root(ADDON_ROOT, self.prefs.get("windower"))
+        if not windower:
+            messagebox.showinfo("BluHunter", "Couldn't find your Windower folder automatically.\n\n"
+                                             "Please pick the folder that contains Windower.exe.")
+            picked = filedialog.askdirectory(title="Select your Windower folder")
+            windower = find_windower_root(picked, picked) if picked else None
+            if not windower:
+                messagebox.showerror("BluHunter", "That folder doesn't contain res\\spells.lua.")
+                return
+            self.prefs["windower"] = windower
+            save_json(PREFS, self.prefs)
         win = tk.Toplevel(self)
         win.title("Updating wiki data")
         win.configure(bg=BG)
@@ -302,7 +373,12 @@ class BluHunter(tk.Tk):
         def run():
             build_data.LOG = lambda m: q.put(str(m) + "\n")
             try:
-                build_data.build()
+                out_dir = os.path.join(APP_DIR, "data")
+                if not writable(out_dir):
+                    out_dir = os.path.join(USER_DIR, "data")
+                build_data.build(res_path=os.path.join(windower, "res", "spells.lua"),
+                                 out_json=os.path.join(out_dir, "spells.json"),
+                                 out_lua=os.path.join(APP_DIR, "data", "mobs.lua"))
                 q.put(("done", 0))
             except Exception as e:  # noqa: BLE001
                 q.put(f"Build failed: {e}\n")
@@ -394,8 +470,13 @@ class BluHunter(tk.Tk):
     def update_header(self):
         c = self.char
         if not c:
-            self.stat_var.set("No addon data yet: in game, run  //lua load bluhunter")
-            self.zone_var.set("")
+            if os.path.isfile(os.path.join(ADDON_ROOT, "BluHunter.lua")):
+                self.stat_var.set("No addon data yet: in game, run  //lua load bluhunter")
+                self.zone_var.set(f"Watching {ADDON_DATA}")
+            else:
+                self.stat_var.set("Can't find the BluHunter addon folder")
+                self.zone_var.set("Put BluHunter.exe in  Windower\\addons\\BluHunter\\app\\  "
+                                  "(next to the addon's BluHunter.lua folder) and reopen it.")
             return
         eff = self.effective_skill()
         gear = int(c.get("gear_bonus") or 0)

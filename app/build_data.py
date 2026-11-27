@@ -262,7 +262,7 @@ def norm_key(s):
     return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 
 
-def write_lua_index(spells):
+def write_lua_index(spells, path=None):
     """mobs.lua: monster name -> spell ids, plus family-name patterns limited to a zone."""
     names, families = {}, {}
     for s in spells:
@@ -284,15 +284,20 @@ def write_lua_index(spells):
         ids = ", ".join(map(str, sorted(families[(fam, zone)])))
         out.append(f"  {{key={lua_str(fam)}, zone={lua_str(zone)}, spells={{{ids}}}}},")
     out += [" },", "}"]
-    with open(LUA_OUT, "w", encoding="utf-8") as f:
+    path = path or LUA_OUT
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
-    log(f"Wrote {LUA_OUT}  ({len(names)} monster names, {len(families)} family/zone patterns)")
+    log(f"Wrote {path}  ({len(names)} monster names, {len(families)} family/zone patterns)")
 
 
 # --------------------------------------------------------------------------- main
-def build():
-    log(f"Reading {WINDOWER_RES}")
-    spells = load_res_spells()
+def build(res_path=None, out_json=None, out_lua=None):
+    res_path, out_json, out_lua = res_path or WINDOWER_RES, out_json or OUT, out_lua or LUA_OUT
+    log(f"Reading {res_path}")
+    if not os.path.exists(res_path):
+        raise FileNotFoundError(f"Windower's res/spells.lua not found at {res_path}")
+    spells = load_res_spells(res_path)
     log(f"  {len(spells)} blue magic spells")
 
     log("Fetching blue magic skill caps")
@@ -318,16 +323,19 @@ def build():
         for src in s["sources"]:
             src["map_url"] = urls.get(src["map"], "")
 
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(out_json), exist_ok=True)
+    with open(out_json, "w", encoding="utf-8") as f:
         json.dump({"built": time.strftime("%Y-%m-%d %H:%M"), "learn_window": LEARN_WINDOW,
                    "skill_caps": caps, "spells": sorted(spells, key=lambda s: (s["level"] or 0, s["name"]))},
                   f, indent=1, ensure_ascii=False)
     no_src = [s["name"] for s in spells if not s["sources"]]
-    log(f"Wrote {OUT}")
-    write_lua_index(spells)
+    log(f"Wrote {out_json}")
+    try:
+        write_lua_index(spells, out_lua)
+    except OSError as e:
+        log(f"  Couldn't write the addon's monster list ({e}). Run BluHunter as administrator to update it.")
     log(f"  {len(spells) - len(no_src)} spells with monster sources, {len(no_src)} without")
-    return OUT
+    return out_json
 
 
 if __name__ == "__main__":
