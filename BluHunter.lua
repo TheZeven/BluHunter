@@ -9,6 +9,7 @@ Commands (//bluhunter or //bh):
   //bh gear <n>  - override the gear/merit skill bonus (use "auto" to go back to detection)
   //bh notice    - toggle the on-screen "this mob teaches..." box (drag it to move it)
   //bh notice locked - toggle listing spells you still need more skill for
+  //bh notice target - toggle showing the box as soon as you target a mob on BLU (not only when engaged)
   //bh notice test   - show the box with sample text so you can position it
   //bh flash     - toggle the flashing banner when a mob readies a blue spell you don't know
   //bh flash sound   - toggle the chime that plays with the banner
@@ -17,7 +18,7 @@ Commands (//bluhunter or //bh):
 
 _addon.name     = 'BluHunter'
 _addon.author   = 'Taink from Asura'
-_addon.version  = '1.2.0'
+_addon.version  = '1.3.0'
 _addon.commands = {'bluhunter', 'bh'}
 
 local res     = require('resources')
@@ -31,6 +32,7 @@ local defaults = {
     notice = {
         enabled     = true,
         show_locked = true,
+        on_target   = true,   -- BLU main: show on target, not only when engaged
         box = {
             pos   = { x = 400, y = 200 },
             bg    = { alpha = 210, red = 12, green = 22, blue = 44, visible = true },
@@ -273,7 +275,13 @@ end
 local function update_notice()
     if state.notice_test then return end
     local player = windower.ffxi.get_player()
-    if not settings.notice.enabled or not MOBS or not player or player.status ~= 1 then
+    if not settings.notice.enabled or not MOBS or not player then
+        return set_notice(nil)
+    end
+    local is_blu = player.main_job == 'BLU'
+    -- On BLU main, targeting a monster is enough; other jobs only see it while engaged.
+    local engaged = player.status == 1
+    if not engaged and not (is_blu and settings.notice.on_target) then
         return set_notice(nil)
     end
     local mob = player.target_index and windower.ffxi.get_mob_by_index(player.target_index)
@@ -283,7 +291,6 @@ local function update_notice()
     local info = windower.ffxi.get_info()
     local zone = info and res.zones[info.zone]
     local known = windower.ffxi.get_spells() or {}
-    local is_blu = player.main_job == 'BLU'
     local skill = is_blu and player.skills and player.skills.blue_magic or state.skill
     local eff = skill and (skill + (state.gear or 0)) or nil
 
@@ -401,7 +408,7 @@ windower.register_event('unload', 'logout', save_box_pos)
 windower.register_event('action', on_action)
 windower.register_event('load', 'login', function() state.last_fingerprint = nil; export(true) end)
 windower.register_event('job change', 'zone change', function()
-    coroutine.schedule(function() export(true) end, 3)
+    coroutine.schedule(function() export(true); update_notice() end, 3)
 end)
 
 -- "<name> learns <spell>!" arrives as a battle message; re-export shortly after.
@@ -468,7 +475,7 @@ windower.register_event('addon command', function(cmd, ...)
         elseif sub == 'test' then
             state.notice_test = not state.notice_test
             if state.notice_test then
-                state.notice_text = nil
+                state.notice_text = false  -- forces a redraw (false never matches a text or nil)
                 set_notice(('%sBluHunter\\cr  Brutal Sheep can teach you:\n%s  + Sheep Song (Lv16)\\cr\n' ..
                     '%s  x Thunderbolt (Lv95) - need 365 skill, +40\\cr\n  Drag this box, then //bh notice test again.')
                     :format(BLUE, GREEN, RED))
@@ -476,6 +483,10 @@ windower.register_event('addon command', function(cmd, ...)
                 save_box_pos(); set_notice(nil); update_notice()
             end
             return
+        elseif sub == 'target' then
+            settings.notice.on_target = not settings.notice.on_target
+            windower.add_to_chat(207, 'BluHunter: on BLU, the mob notice now shows ' ..
+                (settings.notice.on_target and 'as soon as you target a mob' or 'only while engaged'))
         else
             settings.notice.enabled = not settings.notice.enabled
             windower.add_to_chat(207, 'BluHunter: mob notice ' .. (settings.notice.enabled and 'on' or 'off'))
@@ -484,9 +495,9 @@ windower.register_event('addon command', function(cmd, ...)
             windower.add_to_chat(167, 'BluHunter: app/data/mobs.lua missing - run "Update wiki data" in the app.')
         end
         config.save(settings, 'all')
-        state.notice_text = nil
+        state.notice_text = false  -- forces a redraw, including hiding the box
         update_notice()
     else
-        windower.add_to_chat(207, 'BluHunter: //bh open | export | status | gear <n|auto> | notice [locked|test] | flash [sound|test]')
+        windower.add_to_chat(207, 'BluHunter: //bh open | export | status | gear <n|auto> | notice [locked|target|test] | flash [sound|test]')
     end
 end)

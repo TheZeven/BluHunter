@@ -40,13 +40,14 @@ To rebuild the exe after editing the code:
 | `//bh gear <n>` / `//bh gear auto` | Fix the gear skill bonus at a number, or go back to auto-detection |
 | `//bh notice` | Turn the "this mob can teach you…" box on or off |
 | `//bh notice locked` | Show or hide spells you don't have enough skill for yet |
+| `//bh notice target` | On BLU, show the box as soon as you target a mob (default), or only while engaged |
 | `//bh notice test` | Show a sample box so you can drag it into place (run it again to finish) |
 | `//bh flash` | Turn the flashing banner on or off |
 | `//bh flash sound` | Turn the chime on or off |
 | `//bh flash test` | Show a sample flash (drag it while it's up to move it) |
 
 ## In-game alerts
-* **Mob notice:** while you're engaged, a box lists the spells your target can teach you that you haven't learned. Green spells you can learn now; red spells need more skill, and the box says how much.
+* **Mob notice:** on BLU main, as soon as you target a monster (on other jobs, while you're engaged), a box lists the spells your target can teach you that you haven't learned. Green spells you can learn now; red spells need more skill, and the box says how much.
 * **Flash:** when your target, or a monster your party has claimed, starts readying a TP move that is a blue spell you don't know, a banner flashes for 4 seconds, a chime plays, and a line goes to the chat log. Starting to ready the move is enough for it to count toward learning.
 * Box positions are saved when you unload the addon or log out.
 
