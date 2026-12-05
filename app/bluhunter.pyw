@@ -253,18 +253,20 @@ class BluHunter(tk.Tk):
                           values=["All", "Missing", "Learnable now", "Missing - this zone", "Learned"])
         fb.pack(side="left", padx=(6, 0))
         fb.bind("<<ComboboxSelected>>", lambda e: self.fill_list())
-        ttk.Label(left, text="Search spell, monster, family or zone", style="PanelMuted.TLabel",
+        ttk.Label(left, text="Search spell, trait, monster, family or zone", style="PanelMuted.TLabel",
                   font=("Segoe UI", 8)).pack(anchor="w")
 
-        cols = ("lv", "req", "status")
+        cols = ("lv", "req", "trait", "status")
         self.tree = ttk.Treeview(left, columns=cols, show="tree headings", selectmode="browse")
         self.tree.heading("#0", text="Spell", command=lambda: self.sort_by("name"))
         self.tree.heading("lv", text="Lv", command=lambda: self.sort_by("level"))
         self.tree.heading("req", text="Skill", command=lambda: self.sort_by("req_skill"))
+        self.tree.heading("trait", text="Trait", command=lambda: self.sort_by("trait"))
         self.tree.heading("status", text="Status", command=lambda: self.sort_by("status"))
         self.tree.column("#0", width=190, stretch=True)
         self.tree.column("lv", width=40, anchor="center", stretch=False)
         self.tree.column("req", width=54, anchor="center", stretch=False)
+        self.tree.column("trait", width=130, anchor="w", stretch=False)
         self.tree.column("status", width=110, anchor="w", stretch=False)
         self.tree.tag_configure("learned", foreground=LEARNED)
         self.tree.tag_configure("can", foreground=GOOD)
@@ -525,7 +527,7 @@ class BluHunter(tk.Tk):
             if flt == "Missing - this zone" and (tag == "learned" or not self.in_zone(s)):
                 continue
             if q:
-                hay = " ".join([s["name"], s.get("family", ""), s.get("mtype", "")] +
+                hay = " ".join([s["name"], s.get("trait") or "", s.get("family", ""), s.get("mtype", "")] +
                                [x["monster"] + " " + x["zone"] for x in s["sources"]]).lower()
                 if q not in hay:
                     continue
@@ -536,15 +538,19 @@ class BluHunter(tk.Tk):
             "level": lambda r: (r[0]["level"] or 0, r[0]["name"]),
             "req_skill": lambda r: (r[0].get("req_skill") or 0, r[0]["name"]),
             "status": lambda r: (order[r[1]], r[0]["level"] or 0),
+            "trait": lambda r: ((r[0].get("trait") or "").lower(), r[0]["level"] or 0, r[0]["name"]),
         }[self.sort_key]
         rows.sort(key=keyf, reverse=self.sort_rev)
+        if self.sort_key == "trait":
+            # Spells that give no job trait go to the bottom in either direction.
+            rows = [r for r in rows if r[0].get("trait")] + [r for r in rows if not r[0].get("trait")]
 
         sel = self.sel_spell["id"] if self.sel_spell else None
         self.tree.delete(*self.tree.get_children())
         for s, tag, txt in rows:
             icon = {"learned": "✓ ", "can": "● ", "cannot": "✗ ", "unknown": "○ "}[tag]
             self.tree.insert("", "end", iid=str(s["id"]), text=s["name"],
-                             values=(s["level"], "" if s.get("req_skill") is None else s["req_skill"], icon + txt), tags=(tag,))
+                             values=(s["level"], "" if s.get("req_skill") is None else s["req_skill"], s.get("trait") or "", icon + txt), tags=(tag,))
         if sel and self.tree.exists(str(sel)):
             self.tree.selection_set(str(sel))
             self.tree.see(str(sel))

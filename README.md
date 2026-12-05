@@ -9,6 +9,7 @@ A Windower addon and a desktop companion app for hunting Blue Magic.
   * where to hunt it: monster, level, zone, and spawn conditions;
   * the zone map from BG-Wiki, cached locally after the first view;
   * whether you can learn it now with your actual skill, and how short you are if not.
+* Click a column heading (Spell, Lv, Skill, Trait, Status) to sort the spell list; click it again to reverse. Sorting by **Trait** groups spells by the job trait they give (Dual Wield, Auto Refresh, ...), with no-trait spells last. The search box matches trait names too.
 
 ## Install
 1. Download **`BluHunter-vX.Y.Z.zip`** from the [Releases](../../releases/latest) page. Use that zip, not the green "Code → Download ZIP" button.
