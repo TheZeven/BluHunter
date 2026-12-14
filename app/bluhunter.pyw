@@ -37,6 +37,42 @@ import build_data  # noqa: E402
 
 BUNDLED_DB = os.path.join(getattr(sys, "_MEIPASS", HERE), "spells.json")   # copy shipped inside the exe
 
+# Ready-made hunt lists: the spell sets from "The Beast Within -- A Guide to Blue Mage"
+# (https://www.ffxiah.com/node/25).  Names use the game's short forms, as in spells.json.
+HUNT_PRESETS = [
+    ("Basic DD Spec", "55 set points", [
+        "Quad. Continuum", "Delta Thrust", "Barbed Crescent", "Empty Thrash", "Heavy Strike", "Thrashing Assault",
+        "Sudden Lunge", "Nat. Meditation", "Erratic Flutter", "Battery Charge", "Winds of Promy.",
+        "Molting Plumage", "Blazing Bound", "Fantod"]),
+    ("Intermediate DD Spec", "65 set points", [
+        "Quad. Continuum", "Delta Thrust", "Barbed Crescent", "Empty Thrash", "Heavy Strike", "Thrashing Assault",
+        "Sudden Lunge", "Glutinous Dart", "Sweeping Gouge", "Nat. Meditation", "Erratic Flutter",
+        "Winds of Promy.", "White Wind", "Cocoon", "Molting Plumage", "Blazing Bound", "Fantod"]),
+    ("Advanced DD Spec", "70 set points + 100 JP gift, every flex-slot option included", [
+        "Quad. Continuum", "Delta Thrust", "Barbed Crescent", "Empty Thrash", "Heavy Strike", "Thrashing Assault",
+        "Sudden Lunge", "Glutinous Dart", "Sinker Drill", "Sweeping Gouge", "Paralyzing Triad", "Nat. Meditation",
+        "Erratic Flutter", "Barrier Tusk", "Magic Fruit", "Occultation", "Saline Coat", "Battery Charge",
+        "Magic Barrier", "Dream Flower", "Diffusion Ray", "Molting Plumage", "Blazing Bound", "Fantod"]),
+    ("Zahak Reborn (Expert DD Spec)", "80 set points + 1200 JP gift", [
+        "Delta Thrust", "Barbed Crescent", "Empty Thrash", "Heavy Strike", "Thrashing Assault", "Sudden Lunge",
+        "Sickle Slash", "Tail Slap", "Sinker Drill", "Paralyzing Triad", "Fantod", "Diffusion Ray",
+        "Nat. Meditation", "Anvil Lightning", "Erratic Flutter", "Magic Fruit", "Tenebral Crush"]),
+    ("Dynamis Spec", "60 set points", [
+        "Quad. Continuum", "Delta Thrust", "Barbed Crescent", "Empty Thrash", "Heavy Strike", "Sudden Lunge",
+        "Glutinous Dart", "Whirl of Rage", "Erratic Flutter", "Battery Charge", "Winds of Promy.",
+        "Animating Wail", "Mortal Ray", "Blazing Bound", "Fantod", "Charged Whisker", "Evryone. Grudge",
+        "Amorphic Spikes"]),
+    ("AoE Spec", "59 set points", [
+        "Delta Thrust", "Barbed Crescent", "Glutinous Dart", "Spectral Floe", "Subduction", "Entomb",
+        "Tenebral Crush", "Cocoon", "Barrier Tusk", "Occultation", "Diamondhide", "Dream Flower", "Magic Fruit",
+        "Magic Hammer", "Battery Charge"]),
+    ("Omen AoE Spec", "80 set points, 1200 JP gift very helpful", [
+        "Barbed Crescent", "Delta Thrust", "Empty Thrash", "Heavy Strike", "Thrashing Assault", "Sudden Lunge",
+        "Fantod", "Screwdriver", "Silent Storm", "Tem. Upheaval", "Occultation", "Dream Flower",
+        "Sheep Song", "Nat. Meditation", "Cocoon", "Erratic Flutter", "Magic Fruit", "Regeneration", "Entomb",
+        "Spectral Floe"]),
+]
+
 
 def _parents(path, depth):
     out = [path]
@@ -168,11 +204,16 @@ class BluHunter(tk.Tk):
         self.map_src_img = None
         self.map_jobs = queue.Queue()
         self.map_loading = None
+        # Hunt list: spell ids picked to hunt, kept in prefs.json so it survives closing the app.
+        self.hunt = [int(i) for i in dict.fromkeys(self.prefs.get("hunt_list", [])) if str(i).isdigit()]
+        self.hunt_win = None
 
         self._style()
         self._build()
         self.load_db()
         self.poll_addon()
+        if self.prefs.get("hunt_open"):
+            self.after(300, self.open_hunt)
         self.after(100, self._drain_map_queue)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -223,6 +264,9 @@ class BluHunter(tk.Tk):
         ttk.Label(head, textvariable=self.stat_var).pack(side="left", padx=8)
 
         ttk.Button(head, text="Update wiki data", command=self.rebuild_db).pack(side="right")
+        self.hunt_btn_var = tk.StringVar()
+        ttk.Button(head, textvariable=self.hunt_btn_var, style="Accent.TButton",
+                   command=self.open_hunt).pack(side="right", padx=(0, 8))
         self.extra_var = tk.IntVar(value=int(self.prefs.get("extra_skill", 0)))
         sp = ttk.Spinbox(head, from_=-100, to=200, width=5, textvariable=self.extra_var,
                          command=self.refresh_all)
@@ -250,11 +294,11 @@ class BluHunter(tk.Tk):
         e.insert(0, "")
         self.filter_var = tk.StringVar(value=self.prefs.get("filter", "Missing"))
         fb = ttk.Combobox(bar, textvariable=self.filter_var, state="readonly", width=20,
-                          values=["All", "Missing", "Learnable now", "Missing - this zone", "Learned"])
+                          values=["All", "Missing", "Learnable now", "Missing - this zone", "Learned", "Hunt list"])
         fb.pack(side="left", padx=(6, 0))
         fb.bind("<<ComboboxSelected>>", lambda e: self.fill_list())
-        ttk.Label(left, text="Search spell, trait, monster, family or zone", style="PanelMuted.TLabel",
-                  font=("Segoe UI", 8)).pack(anchor="w")
+        ttk.Label(left, text="Search spell, trait, monster, family or zone.  Double-click or Space: add/remove ★ hunt list",
+                  style="PanelMuted.TLabel", font=("Segoe UI", 8)).pack(anchor="w")
 
         cols = ("lv", "req", "trait", "status")
         self.tree = ttk.Treeview(left, columns=cols, show="tree headings", selectmode="browse")
@@ -277,6 +321,9 @@ class BluHunter(tk.Tk):
         self.tree.pack(side="left", fill="both", expand=True)
         ysb.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self.on_select_spell)
+        self.tree.bind("<Double-Button-1>", self._tree_toggle_hunt)
+        self.tree.bind("<space>", self._tree_toggle_hunt)
+        self.tree.bind("<Button-3>", self._tree_menu)
         self.sort_key, self.sort_rev = "level", False
         self.count_var = tk.StringVar()
 
@@ -289,6 +336,9 @@ class BluHunter(tk.Tk):
         ttk.Label(top, textvariable=self.title_var, style="Title.TLabel").pack(side="left")
         self.wiki_btn = ttk.Button(top, text="Open on BG-Wiki", command=self.open_wiki)
         self.wiki_btn.pack(side="right")
+        self.mark_var = tk.StringVar(value="☆ Add to hunt list")
+        ttk.Button(top, textvariable=self.mark_var, command=lambda: self.sel_spell and self.toggle_hunt(self.sel_spell["id"])
+                   ).pack(side="right", padx=(0, 8))
         self.meta_var = tk.StringVar()
         ttk.Label(right, textvariable=self.meta_var, style="PanelMuted.TLabel").pack(anchor="w")
         self.desc_var = tk.StringVar()
@@ -503,6 +553,7 @@ class BluHunter(tk.Tk):
         self.fill_list()
         if self.sel_spell:
             self.show_spell(self.sel_spell, keep_source=True)
+        self.fill_hunt()
 
     def sort_by(self, key):
         self.sort_rev = (not self.sort_rev) if self.sort_key == key else False
@@ -525,6 +576,8 @@ class BluHunter(tk.Tk):
             if flt == "Learned" and tag != "learned":
                 continue
             if flt == "Missing - this zone" and (tag == "learned" or not self.in_zone(s)):
+                continue
+            if flt == "Hunt list" and s["id"] not in self.hunt:
                 continue
             if q:
                 hay = " ".join([s["name"], s.get("trait") or "", s.get("family", ""), s.get("mtype", "")] +
@@ -549,12 +602,13 @@ class BluHunter(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         for s, tag, txt in rows:
             icon = {"learned": "✓ ", "can": "● ", "cannot": "✗ ", "unknown": "○ "}[tag]
-            self.tree.insert("", "end", iid=str(s["id"]), text=s["name"],
+            self.tree.insert("", "end", iid=str(s["id"]), text=("★ " if s["id"] in self.hunt else "") + s["name"],
                              values=(s["level"], "" if s.get("req_skill") is None else s["req_skill"], s.get("trait") or "", icon + txt), tags=(tag,))
         if sel and self.tree.exists(str(sel)):
             self.tree.selection_set(str(sel))
             self.tree.see(str(sel))
         self.title(f"BluHunter — {len(rows)} spells shown")
+        self.hunt_btn_var.set(f"★ Hunt list ({len(self.hunt)})")
 
     # ------------------------------------------------------------ detail
     def on_select_spell(self, _e=None):
@@ -567,6 +621,7 @@ class BluHunter(tk.Tk):
     def show_spell(self, s, keep_source=False):
         self.sel_spell = s
         self.title_var.set(s["name"])
+        self.mark_var.set("★ On hunt list (remove)" if s["id"] in self.hunt else "☆ Add to hunt list")
         meta = [f"Level {s['level']}",
                 f"{s['points']} set points" if s.get("points") is not None
                 else "Unbridled Learning spell (not settable)",
@@ -670,6 +725,261 @@ class BluHunter(tk.Tk):
             self.map_loading = src["map_url"]
             threading.Thread(target=self._download_map, args=(src["map_url"], path), daemon=True).start()
 
+    # ------------------------------------------------------------ hunt list
+    def save_hunt(self):
+        self.prefs["hunt_list"] = list(self.hunt)
+        try:
+            save_json(PREFS, self.prefs)
+        except OSError:
+            pass
+
+    def toggle_hunt(self, spell_id, on=None):
+        here = spell_id in self.hunt
+        if on is None:
+            on = not here
+        if on and not here:
+            self.hunt.append(spell_id)
+        elif not on and here:
+            self.hunt.remove(spell_id)
+        else:
+            return
+        self.save_hunt()
+        self.fill_list()
+        if self.sel_spell and self.sel_spell["id"] == spell_id:
+            self.mark_var.set("★ On hunt list (remove)" if on else "☆ Add to hunt list")
+        self.fill_hunt()
+
+    def _tree_toggle_hunt(self, event):
+        iid = self.tree.identify_row(event.y) if event.type == tk.EventType.ButtonPress else self.tree.focus()
+        if iid and iid.isdigit():
+            self.toggle_hunt(int(iid))
+        return "break"
+
+    def _tree_menu(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not (iid and iid.isdigit()):
+            return
+        self.tree.selection_set(iid)
+        sid = int(iid)
+        m = tk.Menu(self, tearoff=0, bg=PANEL, fg=FG, activebackground="#2d4b73")
+        m.add_command(label="Remove from hunt list" if sid in self.hunt else "Add to hunt list",
+                      command=lambda: self.toggle_hunt(sid))
+        m.add_command(label="Open hunt list", command=self.open_hunt)
+        m.tk_popup(event.x_root, event.y_root)
+
+    def open_hunt(self):
+        if self.hunt_win and self.hunt_win.winfo_exists():
+            self.hunt_win.deiconify()
+            self.hunt_win.lift()
+            return
+        w = self.hunt_win = tk.Toplevel(self)
+        w.title("BluHunter — Hunt list")
+        w.configure(bg=BG)
+        w.geometry(self.prefs.get("hunt_geom") or "900x560")
+        w.minsize(640, 360)
+        w.protocol("WM_DELETE_WINDOW", self.close_hunt)
+
+        bar = ttk.Frame(w, padding=(10, 8))
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Group by", style="Muted.TLabel").pack(side="left")
+        self.hunt_group = tk.StringVar(value=self.prefs.get("hunt_group", "Spell"))
+        g = ttk.Combobox(bar, textvariable=self.hunt_group, state="readonly", width=8, values=["Spell", "Zone"])
+        g.pack(side="left", padx=(4, 12))
+        g.bind("<<ComboboxSelected>>", lambda e: self.fill_hunt())
+        self.hunt_hide = tk.BooleanVar(value=bool(self.prefs.get("hunt_hide_learned", False)))
+        ttk.Checkbutton(bar, text="Hide learned", variable=self.hunt_hide, command=self.fill_hunt).pack(side="left")
+        pm = ttk.Menubutton(bar, text="Load preset ▾")
+        menu = tk.Menu(pm, tearoff=0, bg=PANEL, fg=FG, activebackground="#2d4b73")
+        for name, note, names in HUNT_PRESETS:
+            menu.add_command(label=f"{name}  ({len(names)} spells, {note})",
+                             command=lambda p=(name, names): self.load_preset(*p))
+        pm["menu"] = menu
+        pm.pack(side="left", padx=(12, 0))
+        ttk.Button(bar, text="Clear all", command=self.clear_hunt).pack(side="right")
+        ttk.Button(bar, text="Remove learned", command=self.remove_learned_hunt).pack(side="right", padx=6)
+        ttk.Button(bar, text="Remove selected", command=self.remove_selected_hunt).pack(side="right")
+        self.hunt_sum = tk.StringVar()
+        ttk.Label(w, textvariable=self.hunt_sum, style="Muted.TLabel", padding=(10, 0, 10, 4)).pack(fill="x")
+
+        frame = ttk.Frame(w, style="Panel.TFrame", padding=6)
+        frame.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        cols = ("lv", "where", "spawn")
+        t = self.hunt_tree = ttk.Treeview(frame, columns=cols, show="tree headings", selectmode="browse")
+        t.heading("#0", text="Spell / monster")
+        t.heading("lv", text="Lv")
+        t.heading("where", text="Zone / status")
+        t.heading("spawn", text="Spawn / notes")
+        t.column("#0", width=230)
+        t.column("lv", width=60, anchor="center", stretch=False)
+        t.column("where", width=210)
+        t.column("spawn", width=330)
+        for tag, col in (("learned", LEARNED), ("can", GOOD), ("cannot", BAD), ("unknown", WARN), ("here", GOOD)):
+            t.tag_configure(tag, foreground=col)
+        t.tag_configure("group", font=("Segoe UI Semibold", 10))
+        sb = ttk.Scrollbar(frame, orient="vertical", command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        t.bind("<<TreeviewSelect>>", self._hunt_select)
+        t.bind("<Delete>", lambda e: self.remove_selected_hunt())
+        ttk.Label(w, text="Add spells with ★ in the main list (double-click, Space or right-click).  "
+                          "Click a monster here to show it and its map in the main window.  Delete removes a spell.",
+                  style="Muted.TLabel", font=("Segoe UI", 8), padding=(10, 0, 10, 8)).pack(fill="x")
+        self.prefs["hunt_open"] = True
+        self.save_hunt()
+        self.fill_hunt()
+
+    def close_hunt(self):
+        if self.hunt_win and self.hunt_win.winfo_exists():
+            self.prefs["hunt_geom"] = self.hunt_win.geometry()
+            self.hunt_win.destroy()
+        self.hunt_win = None
+        self.prefs["hunt_open"] = False
+        self.save_hunt()
+
+    def fill_hunt(self):
+        if not (self.hunt_win and self.hunt_win.winfo_exists()) or not self.spells:
+            return
+        self.prefs["hunt_group"] = self.hunt_group.get()
+        self.prefs["hunt_hide_learned"] = bool(self.hunt_hide.get())
+        t = self.hunt_tree
+        prev_ids = set(t.get_children())
+        open_ids = {i for i in prev_ids if t.item(i, "open")}
+        is_open = lambda gid: gid in open_ids or gid not in prev_ids  # new groups start expanded
+        sel = t.selection()
+        t.delete(*t.get_children())
+        here = norm_zone(self.char.get("zone")) if self.char else ""
+        spells = [self.by_id[i] for i in self.hunt if i in self.by_id]
+        counts = {"learned": 0, "can": 0, "cannot": 0, "unknown": 0}
+        for s in spells:
+            counts[self.status(s)[0]] += 1
+        if self.hunt_hide.get():
+            spells = [s for s in spells if self.status(s)[0] != "learned"]
+        n_here = sum(1 for s in spells if self.in_zone(s) and self.status(s)[0] != "learned")
+        self.hunt_sum.set(f"{len(self.hunt)} spells on the list   •   {counts['can']} learnable now   •   "
+                          f"{counts['cannot']} need more skill   •   {counts['learned']} learned"
+                          + (f"   •   {n_here} to hunt in this zone" if here else ""))
+        if not self.hunt:
+            t.insert("", "end", iid="empty", text="Nothing on the hunt list yet",
+                     values=("", "Double-click a spell in the main list to add it", ""))
+            return
+
+        if self.hunt_group.get() == "Zone":
+            zones = {}
+            for s in spells:
+                for i, x in enumerate(s["sources"]):
+                    zones.setdefault(norm_zone(x["zone"]), (x["zone"], []))[1].append((s, i, x))
+            order = sorted(zones, key=lambda z: (z != here, -len({s["id"] for s, _, _ in zones[z][1]}), zones[z][0]))
+            for z in order:
+                name, rows = zones[z]
+                n = len({s["id"] for s, _, _ in rows})
+                gid = "z:" + z
+                t.insert("", "end", iid=gid, text=name, open=is_open(gid),
+                         values=("", f"{n} spell{'s' if n != 1 else ''}" + ("   ← you are here" if z == here else ""), ""),
+                         tags=("group", "here") if z == here else ("group",))
+                for s, i, x in sorted(rows, key=lambda r: (r[0]["name"], level_key(r[2]))):
+                    tag, txt = self.status(s)
+                    t.insert(gid, "end", iid=f"{gid}|{s['id']}|{i}", text=f"{s['name']} — {x['monster']}",
+                             values=(x["level"], txt, x["spawn"]), tags=(tag,))
+            nosrc = [s for s in spells if not s["sources"]]
+            if nosrc:
+                t.insert("", "end", iid="z:-", text="(no monster source)", open=True, values=("", "", ""), tags=("group",))
+                for s in nosrc:
+                    tag, txt = self.status(s)
+                    t.insert("z:-", "end", iid=f"z:-|{s['id']}|", text=s["name"], values=("", txt, s.get("notes", "")), tags=(tag,))
+        else:
+            for s in spells:
+                tag, txt = self.status(s)
+                gid = f"s:{s['id']}"
+                zone_note = "   ← in this zone" if self.in_zone(s) and tag != "learned" else ""
+                t.insert("", "end", iid=gid, text=s["name"], open=is_open(gid),
+                         values=(s["level"], txt + zone_note, s.get("trait") or ""), tags=("group", tag))
+                order = sorted(range(len(s["sources"])), key=lambda j: level_key(s["sources"][j]))
+                for i in order:
+                    x = s["sources"][i]
+                    is_here = here and norm_zone(x["zone"]) == here
+                    t.insert(gid, "end", iid=f"{gid}|{s['id']}|{i}", text=x["monster"],
+                             values=(x["level"], x["zone"] + ("  ← you are here" if is_here else ""), x["spawn"]),
+                             tags=("here",) if is_here else ())
+                if not s["sources"]:
+                    t.insert(gid, "end", iid=f"{gid}|{s['id']}|", text="(special)", values=("", "", s.get("notes", "")))
+        if sel and t.exists(sel[0]):
+            t.selection_set(sel[0])
+            t.see(sel[0])
+
+    def _hunt_ids(self, iid):
+        """-> (spell id, source index or None) for a hunt-window row."""
+        if iid.startswith("s:") and "|" not in iid:
+            return int(iid[2:]), None
+        if "|" in iid:
+            _, sid, idx = iid.split("|")
+            return int(sid), int(idx) if idx else None
+        return None, None
+
+    def _hunt_select(self, _e=None):
+        sel = self.hunt_tree.selection()
+        if not sel:
+            return
+        sid, idx = self._hunt_ids(sel[0])
+        spell = self.by_id.get(sid) if sid is not None else None
+        if not spell:
+            return
+        if spell is not self.sel_spell:
+            if self.tree.exists(str(sid)):
+                self.tree.selection_set(str(sid))
+                self.tree.see(str(sid))
+            self.show_spell(spell)
+        if idx is not None and self.src.exists(str(idx)):
+            self.src.selection_set(str(idx))
+            self.src.see(str(idx))
+            self.show_source(spell["sources"][idx])
+
+    def remove_selected_hunt(self):
+        sel = self.hunt_tree.selection() if self.hunt_win else ()
+        sid = self._hunt_ids(sel[0])[0] if sel else None
+        if sid is not None:
+            self.toggle_hunt(sid, on=False)
+
+    def remove_learned_hunt(self):
+        learned = self.learned_ids()
+        keep = [i for i in self.hunt if i not in learned]
+        if len(keep) != len(self.hunt):
+            self.hunt = keep
+            self.save_hunt()
+            self.fill_list()
+            self.fill_hunt()
+
+    def load_preset(self, name, names):
+        by_name = {s["name"].lower(): s["id"] for s in self.spells}
+        ids = list(dict.fromkeys(by_name[n.lower()] for n in names if n.lower() in by_name))
+        if not ids:
+            return
+        if self.hunt:
+            ans = messagebox.askyesnocancel(
+                "BluHunter", f"Load \"{name}\" ({len(ids)} spells).\n\n"
+                             f"Yes = replace your current hunt list ({len(self.hunt)} spells)\n"
+                             f"No = add to your current hunt list", parent=self.hunt_win)
+            if ans is None:
+                return
+            if not ans:
+                ids = self.hunt + [i for i in ids if i not in self.hunt]
+        self.hunt = ids
+        self.save_hunt()
+        self.fill_list()
+        self.fill_hunt()
+        if self.sel_spell:
+            self.mark_var.set("★ On hunt list (remove)" if self.sel_spell["id"] in self.hunt else "☆ Add to hunt list")
+
+    def clear_hunt(self):
+        if self.hunt and messagebox.askyesno("BluHunter", f"Remove all {len(self.hunt)} spells from the hunt list?",
+                                             parent=self.hunt_win):
+            self.hunt = []
+            self.save_hunt()
+            self.fill_list()
+            self.fill_hunt()
+            if self.sel_spell:
+                self.mark_var.set("☆ Add to hunt list")
+
     # ------------------------------------------------------------ maps
     @staticmethod
     def map_path(url):
@@ -746,6 +1056,9 @@ class BluHunter(tk.Tk):
 
     def on_close(self):
         try:
+            self.prefs["hunt_open"] = bool(self.hunt_win and self.hunt_win.winfo_exists())
+            if self.prefs["hunt_open"]:
+                self.prefs["hunt_geom"] = self.hunt_win.geometry()
             save_json(PREFS, self.prefs)
         finally:
             self.destroy()

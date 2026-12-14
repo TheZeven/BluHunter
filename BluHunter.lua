@@ -14,11 +14,15 @@ Commands (//bluhunter or //bh):
   //bh flash     - toggle the flashing banner when a mob readies a blue spell you don't know
   //bh flash sound   - toggle the chime that plays with the banner
   //bh flash test    - show a sample flash (drag it while it's up to move it)
+  //bh dia       - keep casting Dia on your target until it readies a blue spell you don't know, then stop
+  //bh dia <spell>     - same, but only stop for that blue spell (e.g. //bh dia sheep song)
+  //bh dia off         - stop
+  //bh dia cast <spell> - the spell to repeat (default Dia; BLU needs /WHM or /RDM for it)
 ]]
 
 _addon.name     = 'BluHunter'
 _addon.author   = 'Taink from Asura'
-_addon.version  = '1.3.0'
+_addon.version  = '1.4.0'
 _addon.commands = {'bluhunter', 'bh'}
 
 local res     = require('resources')
@@ -41,6 +45,9 @@ local defaults = {
             flags = { draggable = true, bold = false },
             padding = 6,
         },
+    },
+    dia = {
+        spell = 'Dia',   -- the spell //bh dia repeats
     },
     flash = {
         enabled = true,
@@ -92,7 +99,8 @@ local APP_EXE  = (windower.addon_path .. 'app/BluHunter.exe'):gsub('/', '\\')
 local APP_PYW  = (windower.addon_path .. 'app/bluhunter.pyw'):gsub('/', '\\')
 
 -- Persisted per character so skill survives job changes (skill is only readable while BLU).
-local state = { last_fingerprint = nil, last_poll = 0, gear = 0, notice_text = nil, notice_test = false }
+local state = { last_fingerprint = nil, last_poll = 0, gear = 0, notice_text = nil, notice_test = false,
+                used = {} }   -- used[mob id][spell id] = true once that mob readies a spell you don't know
 
 ---------------------------------------------------------------------------- tiny JSON encoder
 local function json_str(s)
@@ -299,7 +307,8 @@ local function update_notice()
         if not known[id] then
             local sp = MOBS.spells[id]
             if eff and eff >= sp.req then
-                can[#can + 1] = ('%s  + %s (Lv%d)\\cr'):format(GREEN, sp.name, sp.level)
+                local used = state.used[mob.id] and state.used[mob.id][id]
+                can[#can + 1] = ('%s  + %s (Lv%d)%s\\cr'):format(GREEN, sp.name, sp.level, used and '  - USED!' or '')
             elseif settings.notice.show_locked then
                 locked[#locked + 1] = ('%s  x %s (Lv%d) - need %d skill%s\\cr'):format(RED, sp.name, sp.level,
                     sp.req, eff and (', +' .. (sp.req - eff)) or '')
@@ -311,9 +320,20 @@ local function update_notice()
     local lines = { ('%sBluHunter\\cr  %s can teach you:'):format(BLUE, mob.name) }
     for _, l in ipairs(can) do lines[#lines + 1] = l end
     for _, l in ipairs(locked) do lines[#lines + 1] = l end
+    local used_names = {}
+    for id in pairs(state.used[mob.id] or {}) do
+        if not known[id] then used_names[#used_names + 1] = res.spells[id].en end
+    end
+    table.sort(used_names)
+    if #used_names > 0 then
+        lines[#lines + 1] = ('%s  %s used %s!\\cr'):format(RED, mob.name, table.concat(used_names, ', '))
+        lines[#lines + 1] = RED .. '  >>> KILL MODE GO <<<\\cr'
+    elseif state.dia_label then
+        lines[#lines + 1] = YELLOW .. '  ' .. state.dia_label .. '\\cr'
+    end
     if not is_blu then
         lines[#lines + 1] = YELLOW .. '  Switch to BLU main to learn spells.\\cr'
-    elseif #can > 0 then
+    elseif #can > 0 and #used_names == 0 then
         lines[#lines + 1] = '  Let it use its TP move, then defeat it.'
     end
     set_notice(table.concat(lines, '\n'))
@@ -360,8 +380,9 @@ end
 
 -- category 7 = monster readies a TP move (ability id in targets[1].actions[1].param),
 -- category 11 = TP move finished (ability id in act.param). Readying is enough to learn it.
+local dia_on_move  -- defined in the Dia section below
+
 local function on_action(act)
-    if not settings.flash.enabled then return end
     local ability_id
     if act.category == 7 and act.targets[1] and act.targets[1].actions[1] then
         ability_id = act.targets[1].actions[1].param
@@ -378,6 +399,16 @@ local function on_action(act)
     if not player or not mob or not mob.is_npc or mob.spawn_type ~= 16 then return end  -- monsters only, not trusts
     local ours = (player.target_index and mob.index == player.target_index) or party_ids()[mob.claim_id or -1]
     if not ours then return end
+    if not (windower.ffxi.get_spells() or {})[spell_id] then
+        state.used[mob.id] = state.used[mob.id] or {}
+        if not state.used[mob.id][spell_id] then
+            state.used[mob.id][spell_id] = true
+            state.notice_text = false
+            update_notice()
+        end
+    end
+    dia_on_move(mob, spell_id)
+    if not settings.flash.enabled then return end
     if (windower.ffxi.get_spells() or {})[spell_id] then return end
 
     local key = act.actor_id .. ':' .. spell_id                  -- one flash per readied move
@@ -400,6 +431,141 @@ local function on_action(act)
     windower.add_to_chat(207, ('BluHunter: %s readied %s - you don\'t know it yet. %s'):format(mob.name, spell.en, tail))
 end
 
+---------------------------------------------------------------------------- Dia spam
+-- Keeps casting a weak spell (Dia by default) on the target so it stays claimed and keeps
+-- using TP moves, and stops as soon as it readies the blue spell you are after.
+-- It only types the same /ma command you would; it never casts on a mob another party has claimed.
+local dia = { on = false, want = nil, next_try = 0, last_warn = nil }
+local BLOCKING_BUFFS = { [0] = 'KO', [2] = 'Sleep', [6] = 'Silence', [7] = 'Petrify', [10] = 'Stun',
+                         [14] = 'Charm', [28] = 'Terror', [29] = 'Mute', [19] = 'Sleep', [193] = 'Lullaby' }
+
+local function dia_msg(text, color) windower.add_to_chat(color or 207, 'BluHunter: ' .. text) end
+
+-- Say a "can't cast" reason once, not every tick.
+local function dia_warn(reason)
+    if dia.last_warn == reason then return end
+    dia.last_warn = reason
+    dia_msg('Dia spam waiting - ' .. reason, 167)
+end
+
+local spell_cache = {}
+local function find_spell(name)
+    local key = norm(name)
+    local hit = spell_cache[key]
+    if hit then return hit.id, hit end
+    for id, sp in pairs(res.spells) do
+        if norm(sp.en) == key then spell_cache[key] = sp; return id, sp end
+    end
+end
+
+-- Can the current main/sub job cast this spell right now (known, level, not blocked)?
+local function castable(player, sp)
+    if not (windower.ffxi.get_spells() or {})[sp.id] then return false, ('you don\'t know %s'):format(sp.en) end
+    local lv = sp.levels or {}
+    local main_ok = lv[player.main_job_id] and lv[player.main_job_id] <= (player.main_job_level or 0)
+    local sub_ok  = lv[player.sub_job_id] and lv[player.sub_job_id] <= (player.sub_job_level or 0)
+    if not (main_ok or sub_ok) then
+        return false, ('%s/%s can\'t cast %s (BLU needs /WHM or /RDM for Dia)'):format(
+            player.main_job or '?', player.sub_job or '?', sp.en)
+    end
+    return true
+end
+
+local function dia_stop(why)
+    if not dia.on then return end
+    dia.on, dia.last_warn, state.dia_label = false, nil, nil
+    dia_msg('Dia spam off' .. (why and (' - ' .. why) or '') .. '.')
+    state.notice_text = false
+    update_notice()
+end
+
+-- Called from on_action when our target (or a party-claimed mob) readies a blue-magic TP move.
+dia_on_move = function(mob, spell_id)
+    if not dia.on then return end
+    local wanted
+    if dia.want then
+        wanted = spell_id == dia.want
+    else
+        wanted = not (windower.ffxi.get_spells() or {})[spell_id]
+    end
+    if wanted then
+        dia_stop(('%s readied %s! Defeat it to learn'):format(mob.name, res.spells[spell_id].en))
+    end
+end
+
+local function dia_tick()
+    if not dia.on then return end
+    local now = os.clock()
+    if now < dia.next_try then return end
+    dia.next_try = now + 0.5
+
+    local player = windower.ffxi.get_player()
+    if not player or (player.status ~= 0 and player.status ~= 1) then return end
+    local id, sp = find_spell(settings.dia.spell)
+    if not sp then return dia_warn(('no spell called "%s"'):format(settings.dia.spell)) end
+    local ok, why = castable(player, sp)
+    if not ok then return dia_warn(why) end
+    for _, b in ipairs(player.buffs or {}) do
+        if BLOCKING_BUFFS[b] then return dia_warn(BLOCKING_BUFFS[b]:lower() .. ' on you') end
+    end
+
+    local mob = windower.ffxi.get_mob_by_target('t')
+    if not mob or not mob.is_npc or mob.spawn_type ~= 16 or (mob.hpp or 0) <= 0 then return end
+    if mob.claim_id and mob.claim_id ~= 0 and not party_ids()[mob.claim_id] then
+        return dia_warn(mob.name .. ' is claimed by someone else')
+    end
+    if not dia.want then
+        -- Only bother with mobs that can teach you something you don't know yet.
+        local known, teaches = windower.ffxi.get_spells() or {}, false
+        local info = windower.ffxi.get_info()
+        local zone = info and res.zones[info.zone]
+        for _, sid in ipairs(spells_for_mob(mob.name, zone and zone.en)) do
+            if not known[sid] then teaches = true break end
+        end
+        if not teaches then return dia_warn(mob.name .. ' has no blue spell you still need') end
+    end
+    if math.sqrt(mob.distance or 0) > 20 then return dia_warn(mob.name .. ' is out of range') end
+    local recast = (windower.ffxi.get_spell_recasts() or {})[sp.recast_id or id] or 0
+    if recast > 0 then return end
+    if (player.vitals and player.vitals.mp or 0) < (sp.mp_cost or 0) then return dia_warn('not enough MP') end
+
+    dia.last_warn = nil
+    windower.send_command(('input /ma "%s" <t>'):format(sp.en))
+    -- Give the cast time to start before trying again; the recast check covers the rest.
+    dia.next_try = now + (sp.cast_time or 1) + 2
+end
+
+local function dia_command(args)
+    local sub = args[1] and args[1]:lower()
+    if sub == 'off' or sub == 'stop' then
+        if dia.on then dia_stop() else dia_msg('Dia spam is already off.') end
+        return
+    end
+    if sub == 'cast' then
+        local name = table.concat(args, ' ', 2)
+        local id, sp = find_spell(name)
+        if not sp then return dia_msg(('no spell called "%s".'):format(name), 167) end
+        settings.dia.spell = sp.en
+        config.save(settings, 'all')
+        return dia_msg(('Dia spam will cast %s.'):format(sp.en))
+    end
+    if not sub and dia.on then return dia_stop() end      -- plain //bh dia toggles
+
+    dia.want = nil
+    if sub then
+        local name = table.concat(args, ' ')
+        local id, sp = find_spell(name)
+        if not sp or sp.type ~= 'BlueMagic' then return dia_msg(('"%s" isn\'t a blue magic spell.'):format(name), 167) end
+        dia.want = id
+    end
+    dia.on, dia.next_try, dia.last_warn = true, 0, nil
+    state.dia_label = ('Dia spam on - stops on %s'):format(dia.want and res.spells[dia.want].en or 'a new spell')
+    dia_msg(('Dia spam on: casting %s on your target until it readies %s. //bh dia off to stop.'):format(
+        settings.dia.spell, dia.want and res.spells[dia.want].en or 'a blue spell you don\'t know'))
+    state.notice_text = false
+    update_notice()
+end
+
 ---------------------------------------------------------------------------- events
 windower.register_event('target change', 'status change', function()
     coroutine.schedule(update_notice, 0.2)
@@ -410,6 +576,7 @@ windower.register_event('load', 'login', function() state.last_fingerprint = nil
 windower.register_event('job change', 'zone change', function()
     coroutine.schedule(function() export(true); update_notice() end, 3)
 end)
+windower.register_event('zone change', 'logout', function() state.used = {}; dia_stop('you changed zones') end)
 
 -- "<name> learns <spell>!" arrives as a battle message; re-export shortly after.
 windower.register_event('incoming text', function(original)
@@ -420,6 +587,7 @@ end)
 
 -- Lightweight poll catches skill-ups and gear swaps.
 windower.register_event('prerender', function()
+    dia_tick()
     local now = os.time()
     if now - state.last_poll >= settings.poll_seconds then
         state.last_poll = now
@@ -466,6 +634,8 @@ windower.register_event('addon command', function(cmd, ...)
             windower.add_to_chat(207, 'BluHunter: TP-move flash ' .. (settings.flash.enabled and 'on' or 'off'))
         end
         config.save(settings, 'all')
+    elseif cmd == 'dia' then
+        dia_command(args)
     elseif cmd == 'notice' then
         local sub = args[1] and args[1]:lower()
         if sub == 'locked' then
@@ -498,6 +668,6 @@ windower.register_event('addon command', function(cmd, ...)
         state.notice_text = false  -- forces a redraw, including hiding the box
         update_notice()
     else
-        windower.add_to_chat(207, 'BluHunter: //bh open | export | status | gear <n|auto> | notice [locked|target|test] | flash [sound|test]')
+        windower.add_to_chat(207, 'BluHunter: //bh open | export | status | gear <n|auto> | notice [locked|target|test] | flash [sound|test] | dia [spell|off|cast <spell>]')
     end
 end)

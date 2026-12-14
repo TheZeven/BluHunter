@@ -9,6 +9,12 @@ A Windower addon and a desktop companion app for hunting Blue Magic.
   * where to hunt it: monster, level, zone, and spawn conditions;
   * the zone map from BG-Wiki, cached locally after the first view;
   * whether you can learn it now with your actual skill, and how short you are if not.
+* **Hunt list:** star the spells you're after and see just those, with where to find them.
+  * Add or remove a spell by double-clicking it, pressing Space, right-clicking it, or with the **☆ Add to hunt list** button. Starred spells show ★ in the list, and the **Hunt list** filter shows only them.
+  * **★ Hunt list** (top right) opens a window with every spell on the list and its monsters, levels, zones and spawn notes. Group it **by spell** or **by zone**. By zone, the zones that cover the most spells on your list come first, and your current zone is marked. Click a monster to show it and its map in the main window.
+  * **Load preset** fills the list with one of the spell sets from Prothescar's [The Beast Within](https://www.ffxiah.com/node/25) BLU guide: Basic, Intermediate and Advanced DD, Zahak Reborn (Expert DD), Dynamis, AoE, and Omen AoE. If you already have spells on the list, it asks whether to replace them or add the preset to them.
+  * **Remove selected** (or Delete), **Remove learned** and **Clear all** edit the list. **Hide learned** keeps finished spells out of view.
+  * The list, and whether the window was open, are saved in `app/cache/prefs.json`, so they're still there next time you open the app.
 * Click a column heading (Spell, Lv, Skill, Trait, Status) to sort the spell list; click it again to reverse. Sorting by **Trait** groups spells by the job trait they give (Dual Wield, Auto Refresh, ...), with no-trait spells last. The search box matches trait names too.
 
 ## Install
@@ -45,10 +51,15 @@ To rebuild the exe after editing the code:
 | `//bh flash` | Turn the flashing banner on or off |
 | `//bh flash sound` | Turn the chime on or off |
 | `//bh flash test` | Show a sample flash (drag it while it's up to move it) |
+| `//bh dia` | Keep casting Dia on your target until it readies a blue spell you don't know, then stop (run again to stop early) |
+| `//bh dia <spell>` | Same, but only stop for that blue spell, e.g. `//bh dia sheep song` |
+| `//bh dia off` | Stop the Dia spam |
+| `//bh dia cast <spell>` | Change the spell it repeats (default Dia, e.g. `//bh dia cast dia ii`) |
 
 ## In-game alerts
 * **Mob notice:** on BLU main, as soon as you target a monster (on other jobs, while you're engaged), a box lists the spells your target can teach you that you haven't learned. Green spells you can learn now; red spells need more skill, and the box says how much.
 * **Flash:** when your target, or a monster your party has claimed, starts readying a TP move that is a blue spell you don't know, a banner flashes for 4 seconds, a chime plays, and a line goes to the chat log. Starting to ready the move is enough for it to count toward learning.
+* **Dia spam:** `//bh dia` keeps your target busy with Dia so it lives long enough to use its TP moves. As soon as it readies the spell you're after, the spam stops and the flash tells you to finish it off. It only casts on a monster that can teach you something new (or the spell you named), that isn't claimed by another party, and that is in range. It waits for the recast and MP, and pauses while you're silenced, asleep, stunned and so on. Dia is white magic, so BLU needs **/WHM or /RDM**; otherwise it tells you once in chat. It turns off when you change zones.
 * Box positions are saved when you unload the addon or log out.
 
 ## Learn rule
