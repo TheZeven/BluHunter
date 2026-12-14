@@ -9,5 +9,6 @@ app/BluHunter.exe
 build/
 dist/
 *.spec
+!app/BluHunter.spec
 __pycache__/
 *.pyc

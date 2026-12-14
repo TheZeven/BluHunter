@@ -34,8 +34,7 @@ If the exe ends up in the wrong place, it tells you where it belongs. If Windowe
    Keep the exe in `app/`, because it reads `app/data/` and `../data/` relative to itself.
    You can also run `app/bluhunter.pyw` directly, which needs Python 3.9+ and Pillow.
 
-To rebuild the exe after editing the code:
-`pyinstaller --onefile --windowed --name BluHunter --icon app/bluhunter.ico --add-data "app/bluhunter.ico;." --paths app --hidden-import build_data app/bluhunter.pyw`
+`BluHunter.exe` is only there for convenience. Running `app/bluhunter.pyw` does exactly the same thing. See [Privacy and source code](#privacy-and-source-code).
 
 ## Commands
 | Command | What it does |
@@ -68,3 +67,19 @@ The app's "Extra skill" box lets you test a gear set you plan to swap into befor
 
 ## Data
 `app/data/spells.json` is built by `app/build_data.py` from Windower's `res/spells.lua` and the BG-Wiki API. To refresh it, use **Update wiki data** in the app, or run `python app/build_data.py`.
+
+## Privacy and source code
+All of BluHunter's code is in this repository: the addon (`BluHunter.lua`), the app (`app/bluhunter.pyw`) and its data builder (`app/build_data.py`). `BluHunter.exe` is those two Python files packaged with PyInstaller so you don't need Python installed. If you'd rather not run an exe, run the `.pyw` instead.
+
+**What BluHunter reads and writes:**
+* **The addon** saves one file per character in `BluHunter/data/<character>.json`. It holds the character's name, main and sub job, BLU level, blue magic skill and gear bonus, current zone, and learned blue spells. It also saves `data/settings.xml` (box positions and options). Apart from `//bh open` starting the app, the only command it sends to the game is the spell you set for `//bh dia`, and only while that's on.
+* **The app** reads those files, `app/data/`, and Windower's `res/spells.lua`. It writes its map cache and preferences (window size, hunt list) to `app/cache/`, or to `%LOCALAPPDATA%\BluHunter\cache` if `app/` isn't writable. **Update wiki data** rewrites the files in `app/data/`.
+
+**What goes over the internet:** only requests to BG-Wiki (`www.bg-wiki.com`), to download a zone map the first time you view it and when you click **Update wiki data**. Nothing about you or your characters is sent anywhere: no accounts, analytics or telemetry. Clicking a wiki or map link opens it in your browser.
+
+**Building the exe yourself:**
+```
+pip install -r app/requirements-build.txt
+pyinstaller app/BluHunter.spec
+```
+The exe appears in `dist/`. Copy it into `app/`. The spec and the pinned tool versions are the ones used for each release. PyInstaller doesn't produce byte-identical builds, so your exe's checksum won't match the release. Each release lists its files' SHA-256 checksums so you can confirm a download wasn't altered.
