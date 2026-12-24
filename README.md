@@ -59,6 +59,7 @@ If the exe ends up in the wrong place, it tells you where it belongs. If Windowe
 * **Mob notice:** on BLU main, as soon as you target a monster (on other jobs, while you're engaged), a box lists the spells your target can teach you that you haven't learned. Green spells you can learn now; red spells need more skill, and the box says how much.
 * **Flash:** when your target, or a monster your party has claimed, starts readying a TP move that is a blue spell you don't know, a banner flashes for 4 seconds, a chime plays, and a line goes to the chat log. Starting to ready the move is enough for it to count toward learning.
 * **Dia spam:** `//bh dia` keeps your target busy with Dia so it lives long enough to use its TP moves. As soon as it readies the spell you're after, the spam stops and the flash tells you to finish it off. It only casts on a monster that can teach you something new (or the spell you named), that isn't claimed by another party, and that is in range. It waits for the recast and MP, and pauses while you're silenced, asleep, stunned and so on. Dia is white magic, so BLU needs **/WHM or /RDM**; otherwise it tells you once in chat. It turns off when you change zones.
+* **Used moves** ("USED!" and "KILL MODE GO") are remembered per monster until it dies, then cleared, so the next spawn starts fresh. They also clear when you change zones.
 * Box positions are saved when you unload the addon or log out.
 
 ## Learn rule

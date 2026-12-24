@@ -22,7 +22,7 @@ Commands (//bluhunter or //bh):
 
 _addon.name     = 'BluHunter'
 _addon.author   = 'Taink from Asura'
-_addon.version  = '1.4.1'
+_addon.version  = '1.4.2'
 _addon.commands = {'bluhunter', 'bh'}
 
 local res     = require('resources')
@@ -578,6 +578,28 @@ windower.register_event('job change', 'zone change', function()
 end)
 windower.register_event('zone change', 'logout', function() state.used = {}; dia_stop('you changed zones') end)
 
+-- Forget a monster's used moves when it dies, so a respawn with the same id starts clean.
+-- 6/406 "<actor> defeats <target>", 20/113 "<target> falls to the ground", 605/646 other defeat messages.
+local DEATH_MSGS = { [6] = true, [20] = true, [113] = true, [406] = true, [605] = true, [646] = true }
+local function forget_mob(id)
+    if id and state.used[id] then
+        state.used[id] = nil
+        state.notice_text = false
+        update_notice()
+    end
+end
+windower.register_event('action message', function(actor_id, target_id, actor_index, target_index, message_id)
+    if DEATH_MSGS[message_id] then forget_mob(target_id) end
+end)
+
+-- Backup for a death message we didn't get: drop any tracked monster that is dead or despawning.
+local function sweep_dead()
+    for id in pairs(state.used) do
+        local mob = windower.ffxi.get_mob_by_id(id)
+        if mob and ((mob.hpp or 0) <= 0 or mob.status == 2 or mob.status == 3) then forget_mob(id) end
+    end
+end
+
 -- "<name> learns <spell>!" arrives as a battle message; re-export shortly after.
 windower.register_event('incoming text', function(original)
     if original and original:find(' learns ') then
@@ -591,6 +613,7 @@ windower.register_event('prerender', function()
     local now = os.time()
     if now - state.last_poll >= settings.poll_seconds then
         state.last_poll = now
+        sweep_dead()
         export(false)
         update_notice()
     end
