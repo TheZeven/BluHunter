@@ -22,7 +22,7 @@ Commands (//bluhunter or //bh):
 
 _addon.name     = 'BluHunter'
 _addon.author   = 'Taink from Asura'
-_addon.version  = '1.4.2'
+_addon.version  = '1.4.3'
 _addon.commands = {'bluhunter', 'bh'}
 
 local res     = require('resources')
