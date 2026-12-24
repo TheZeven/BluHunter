@@ -70,6 +70,11 @@ HUNT_PRESETS = [
         "Fantod", "Screwdriver", "Silent Storm", "Tem. Upheaval", "Occultation", "Dream Flower",
         "Sheep Song", "Nat. Meditation", "Cocoon", "Erratic Flutter", "Magic Fruit", "Regeneration", "Entomb",
         "Spectral Floe"]),
+    # Not from the guide: Phoenix.Oyama's RUN/BLU turtle set from the same FFXIAH thread (page 400, 2020-12-05),
+    # plus Soporific, which Asura.Madotsukii listed with the other go-to enmity spells (2020-12-04).
+    ("Sub BLU Tanking (RUN/BLU, PLD/BLU)", "30 set points, all level 48 or lower; Soporific is a flex pick", [
+        "Cocoon", "Jettatura", "Helldive", "Grand Slam", "Geist Wall", "Sheep Song", "Wild Oats", "Refueling",
+        "Blank Gaze", "Healing Breeze", "Wild Carrot", "Soporific"]),
 ]
 
 
